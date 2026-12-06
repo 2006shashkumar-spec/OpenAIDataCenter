@@ -1,0 +1,106 @@
+{
+  "data_source": "SIMULATED",
+  "evaluation_protocol": "Chronological train/test split (first 30 clean samples fit baseline+IsolationForest; remaining samples scored strictly out-of-sample)",
+  "seed": 42,
+  "total_evaluated_samples": 300,
+  "anomaly_detection": {
+    "precision": 0.7941,
+    "recall": 1.0,
+    "f1": 0.8852,
+    "accuracy": 0.9067,
+    "false_positive_rate": 0.1458,
+    "roc_auc": 0.9705,
+    "confusion_matrix": {
+      "tp": 108,
+      "fp": 28,
+      "tn": 164,
+      "fn": 0
+    },
+    "mean_detection_lead_steps": 11.75
+  },
+  "forecasting": {
+    "cpu_mae": 8.31,
+    "cpu_rmse": 16.912,
+    "ram_mae": 3.125,
+    "ram_rmse": 7.605
+  },
+  "per_scenario": [
+    {
+      "episode_id": "ep_normal_diurnal",
+      "evaluated_samples": 50,
+      "positives": 0,
+      "tp": 0,
+      "fp": 0,
+      "tn": 50,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "fpr": 0.0
+    },
+    {
+      "episode_id": "ep_memory_leak",
+      "evaluated_samples": 50,
+      "positives": 31,
+      "tp": 31,
+      "fp": 11,
+      "tn": 8,
+      "fn": 0,
+      "precision": 0.738,
+      "recall": 1.0,
+      "fpr": 0.579
+    },
+    {
+      "episode_id": "ep_cpu_spike_storm",
+      "evaluated_samples": 50,
+      "positives": 25,
+      "tp": 25,
+      "fp": 0,
+      "tn": 25,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "fpr": 0.0
+    },
+    {
+      "episode_id": "ep_disk_fill",
+      "evaluated_samples": 50,
+      "positives": 31,
+      "tp": 31,
+      "fp": 10,
+      "tn": 9,
+      "fn": 0,
+      "precision": 0.756,
+      "recall": 1.0,
+      "fpr": 0.526
+    },
+    {
+      "episode_id": "ep_noisy_harmless",
+      "evaluated_samples": 50,
+      "positives": 0,
+      "tp": 0,
+      "fp": 7,
+      "tn": 43,
+      "fn": 0,
+      "precision": 0.0,
+      "recall": 1.0,
+      "fpr": 0.14
+    },
+    {
+      "episode_id": "ep_host_vm_contention",
+      "evaluated_samples": 50,
+      "positives": 21,
+      "tp": 21,
+      "fp": 0,
+      "tn": 29,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "fpr": 0.0
+    }
+  ],
+  "limitations": [
+    "Metrics are measured on labelled synthetic episodes (data_source=SIMULATED), not unlabelled production workloads.",
+    "Real-world workloads can exhibit concept drift and seasonal shifts that require baseline recalibration (see Phase 6 drift detector).",
+    "Temperature sensors are unavailable in VMs and excluded from synthetic fault labels."
+  ]
+}
