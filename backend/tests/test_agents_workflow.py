@@ -41,10 +41,12 @@ def test_six_agent_workflow_shared_host_and_safety_gate():
     incident = run_incident_investigation(store, settings, det, safety, machine_id="m-ubu")
     assert incident["severity"] == "CRITICAL"
     assert incident["status"] == "OPEN"
-    assert len(incident["reasoning_trace"]) == 6
+    assert len(incident["reasoning_trace"]) == 7
     assert [step["agent"] for step in incident["reasoning_trace"]] == [
-        "monitoring", "anomaly", "correlation", "root_cause", "remediation", "commander"
+        "monitoring", "anomaly", "correlation", "root_cause", "falsifier", "remediation", "commander"
     ]
+    assert incident["grounding_verification"]["grounded"] is True
+    assert incident["grounding_verification"]["hallucinated_evidence_rate"] == 0.0
     assert incident["correlation_summary"]["shared_host_contention"] is True
     assert "stress-ng" in incident["primary_cause"]
     # Safety Engine in observe mode must keep execution strictly DRY_RUN_ONLY

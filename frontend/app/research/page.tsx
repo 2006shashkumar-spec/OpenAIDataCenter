@@ -93,6 +93,51 @@ export default function ResearchPage() {
             </div>
           </div>
 
+          {report.root_cause_and_grounding && (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <p className="text-xs text-slate-400">RCA Top-1 Accuracy</p>
+                <p className="mt-1 text-2xl font-bold text-emerald-400">
+                  {(report.root_cause_and_grounding.root_cause_top1_accuracy * 100).toFixed(1)}%
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <p className="text-xs text-slate-400">RCA Top-3 Accuracy</p>
+                <p className="mt-1 text-2xl font-bold text-sky-400">
+                  {(report.root_cause_and_grounding.root_cause_top3_accuracy * 100).toFixed(1)}%
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <p className="text-xs text-slate-400">Hallucinated Evidence</p>
+                <p className="mt-1 text-2xl font-bold text-emerald-400">
+                  {(report.root_cause_and_grounding.hallucinated_evidence_rate * 100).toFixed(1)}%
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <p className="text-xs text-slate-400">Threshold Baseline F1 / FPR</p>
+                <p className="mt-1 text-lg font-bold">
+                  {report.threshold_only_baseline
+                    ? `${(report.threshold_only_baseline.f1 * 100).toFixed(1)}% / ${(report.threshold_only_baseline.false_positive_rate * 100).toFixed(1)}%`
+                    : "not measured"}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <p className="text-xs text-slate-400">Abstention Correctness</p>
+                <p className="mt-1 text-2xl font-bold text-sky-400">
+                  {report.abstention ? `${(report.abstention.abstention_correctness * 100).toFixed(1)}%` : "not measured"}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <p className="text-xs text-slate-400">Simulator Pred Error (MAE)</p>
+                <p className="mt-1 text-2xl font-bold text-amber-300">
+                  {report.root_cause_and_grounding.simulator_prediction_error_mae !== null
+                    ? `${report.root_cause_and_grounding.simulator_prediction_error_mae}%`
+                    : "not measured"}
+                </p>
+              </div>
+            </div>
+          )}
+
           <section className="rounded-xl border border-slate-800 bg-slate-900 p-4">
             <h2 className="mb-3 text-sm font-semibold">Per-Scenario Out-of-Sample Breakdown</h2>
             <div className="overflow-x-auto">

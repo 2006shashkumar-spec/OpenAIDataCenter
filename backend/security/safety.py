@@ -1,16 +1,19 @@
-"""Safety Engine for remediation governance and blast-radius protection.
+"""Safety Engine for remediation governance, blast-radius, and calibration risk budgets.
 
 Default posture:
 - OPERATING_MODE = "observe"
 - REAL_REMEDIATION_ENABLED = False
 Real machine remediation is NEVER executed unless OPERATING_MODE == "controlled",
 REAL_REMEDIATION_ENABLED is True, the action is allowlisted, blast radius passes,
-and an explicit operator approval is recorded.
+and an explicit operator approval is recorded. High model/rehearsal confidence
+NEVER overrides a Safety Engine rule.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
+
+from ..simulation.calibration import get_calibration_summary
 
 ACTION_CATALOG: dict[str, dict[str, Any]] = {
     "inspect_only": {
@@ -57,6 +60,8 @@ ACTION_CATALOG: dict[str, dict[str, Any]] = {
     },
 }
 
+_RISK_ORDER = {"NONE": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3}
+
 
 @dataclass(frozen=True)
 class SafetyDecision:
@@ -67,6 +72,8 @@ class SafetyDecision:
     risk: str
     blast_radius_pct: float
     requires_human_approval: bool
+    calibration_risk_budget: str = "LOW"
+    rehearsal_trust: float = 0.5
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -77,11 +84,13 @@ class SafetyDecision:
             "risk": self.risk,
             "blast_radius_pct": self.blast_radius_pct,
             "requires_human_approval": self.requires_human_approval,
+            "calibration_risk_budget": self.calibration_risk_budget,
+            "rehearsal_trust": self.rehearsal_trust,
         }
 
 
 class SafetyEngine:
-    """Evaluates proposed remediation plans against mode, allowlist, and blast radius."""
+    """Evaluates proposed remediation plans against mode, allowlist, blast radius, and calibration budget."""
 
     def __init__(self, max_blast_radius_pct: float = 40.0) -> None:
         self.max_blast_radius_pct = max_blast_radius_pct
@@ -95,6 +104,10 @@ class SafetyEngine:
         human_approved: bool = False,
         actor: str = "remediation-agent",
     ) -> SafetyDecision:
+        cal = get_calibration_summary(store)
+        budget = cal["tightened_risk_budget"]
+        trust = cal["rehearsal_trust"]
+
         meta = ACTION_CATALOG.get(action_id)
         if meta is None:
             decision = SafetyDecision(
@@ -105,12 +118,13 @@ class SafetyEngine:
                 risk="UNKNOWN",
                 blast_radius_pct=100.0,
                 requires_human_approval=True,
+                calibration_risk_budget=budget,
+                rehearsal_trust=trust,
             )
             store.audit_log(actor, "safety_blocked_unknown_action", decision.to_dict())
             return decision
 
         total_machines = max(len(store.list_machines()), 1)
-        # If this machine is a physical host with VM guests, blast radius includes its guests
         dependents = [
             m for m in store.list_machines() if m.get("host_machine_id") == machine["machine_id"]
         ]
@@ -121,7 +135,7 @@ class SafetyEngine:
         mode = settings.operating_mode
 
         if action_id == "inspect_only":
-            decision = SafetyDecision(
+            return SafetyDecision(
                 allowed_to_execute=True,
                 execution_mode="DRY_RUN_ONLY",
                 reason="Read-only inspection is always safe.",
@@ -129,8 +143,9 @@ class SafetyEngine:
                 risk="NONE",
                 blast_radius_pct=0.0,
                 requires_human_approval=False,
+                calibration_risk_budget=budget,
+                rehearsal_trust=trust,
             )
-            return decision
 
         if blast_pct > self.max_blast_radius_pct and total_machines > 2 and risk == "HIGH":
             decision = SafetyDecision(
@@ -144,12 +159,14 @@ class SafetyEngine:
                 risk=risk,
                 blast_radius_pct=blast_pct,
                 requires_human_approval=True,
+                calibration_risk_budget=budget,
+                rehearsal_trust=trust,
             )
             store.audit_log(actor, "safety_blocked_blast_radius", decision.to_dict())
             return decision
 
         if mode == "observe":
-            decision = SafetyDecision(
+            return SafetyDecision(
                 allowed_to_execute=False,
                 execution_mode="DRY_RUN_ONLY",
                 reason="OPERATING_MODE=observe: remediation execution is disabled; dry-run plan only.",
@@ -157,33 +174,42 @@ class SafetyEngine:
                 risk=risk,
                 blast_radius_pct=blast_pct,
                 requires_human_approval=True,
+                calibration_risk_budget=budget,
+                rehearsal_trust=trust,
             )
-            return decision
 
-        if data_source == "SIMULATED":
-            if mode in ("simulate", "controlled"):
-                decision = SafetyDecision(
-                    allowed_to_execute=True,
-                    execution_mode="SIMULATED_EXECUTION",
-                    reason=f"Allowed on SIMULATED node under OPERATING_MODE={mode}.",
+        if data_source == "SIMULATED" and mode in ("simulate", "controlled"):
+            # Tightened calibration risk budget restricts unapproved actions above budget
+            exceeds_budget = _RISK_ORDER.get(risk, 3) > _RISK_ORDER.get(budget, 1)
+            needs_approval = (risk == "HIGH" or exceeds_budget) and not human_approved
+            if needs_approval:
+                return SafetyDecision(
+                    allowed_to_execute=False,
+                    execution_mode="DRY_RUN_ONLY",
+                    reason=(
+                        f"Action risk ({risk}) exceeds tightened calibration risk budget ({budget}); "
+                        "explicit human approval required."
+                    ),
                     action_id=action_id,
                     risk=risk,
                     blast_radius_pct=blast_pct,
-                    requires_human_approval=(risk == "HIGH" and not human_approved),
+                    requires_human_approval=True,
+                    calibration_risk_budget=budget,
+                    rehearsal_trust=trust,
                 )
-                if decision.requires_human_approval:
-                    decision = SafetyDecision(
-                        allowed_to_execute=False,
-                        execution_mode="DRY_RUN_ONLY",
-                        reason="HIGH-risk simulated action requires explicit human approval.",
-                        action_id=action_id,
-                        risk=risk,
-                        blast_radius_pct=blast_pct,
-                        requires_human_approval=True,
-                    )
-                return decision
+            return SafetyDecision(
+                allowed_to_execute=True,
+                execution_mode="SIMULATED_EXECUTION",
+                reason=f"Allowed on SIMULATED node under OPERATING_MODE={mode} (rehearsal_trust={trust}).",
+                action_id=action_id,
+                risk=risk,
+                blast_radius_pct=blast_pct,
+                requires_human_approval=False,
+                calibration_risk_budget=budget,
+                rehearsal_trust=trust,
+            )
 
-        # REAL machine path
+        # REAL machine path — never overridden by model/rehearsal confidence
         if mode != "controlled" or not settings.real_remediation_enabled:
             decision = SafetyDecision(
                 allowed_to_execute=False,
@@ -196,6 +222,8 @@ class SafetyEngine:
                 risk=risk,
                 blast_radius_pct=blast_pct,
                 requires_human_approval=True,
+                calibration_risk_budget=budget,
+                rehearsal_trust=trust,
             )
             store.audit_log(actor, "safety_blocked_real_remediation", decision.to_dict())
             return decision
@@ -209,6 +237,8 @@ class SafetyEngine:
                 risk=risk,
                 blast_radius_pct=blast_pct,
                 requires_human_approval=True,
+                calibration_risk_budget=budget,
+                rehearsal_trust=trust,
             )
 
         decision = SafetyDecision(
@@ -219,6 +249,8 @@ class SafetyEngine:
             risk=risk,
             blast_radius_pct=blast_pct,
             requires_human_approval=False,
+            calibration_risk_budget=budget,
+            rehearsal_trust=trust,
         )
         store.audit_log(actor, "safety_approved_controlled_action", decision.to_dict())
         return decision

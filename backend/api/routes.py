@@ -9,6 +9,7 @@ from ..ml.baseline import compute_machine_baseline
 from ..ml.evaluation import run_honest_evaluation
 from ..ml.predictor import forecast_metrics
 from ..schemas.models import (
+    EgressAuditEntry,
     FaultInjectRequest,
     HealthReport,
     IncidentAnalyzeRequest,
@@ -22,9 +23,12 @@ from ..schemas.models import (
 )
 from ..security.auth import constant_time_equal, hash_token, new_agent_token
 from ..security.safety import ACTION_CATALOG
+from ..services.contention import analyze_host_guest_contention
 from ..services.health import evaluate_health
 from ..services.ingestion import process_metric_sample
+from ..services.recovery_control import evaluate_recovery_attribution
 from ..services.research import analyze_research_insights
+from ..simulation.calibration import get_calibration_summary
 from ..workflows.incident_graph import run_incident_investigation
 
 router = APIRouter(prefix="/api/v1")
@@ -123,6 +127,24 @@ def ingest(sample: MetricSample, request: Request, machine=Depends(require_agent
         "is_anomaly": res["anomaly"]["is_anomaly"],
         "anomaly_score": res["anomaly"]["anomaly_score"],
     }
+
+
+@router.post("/egress", status_code=202)
+def report_egress(entry: EgressAuditEntry, request: Request, machine=Depends(require_agent)):
+    store, _, _ = _ctx(request)
+    doc = entry.model_dump()
+    doc["machine_id"] = machine["machine_id"]
+    doc["hostname"] = machine["hostname"]
+    doc["timestamp"] = entry.timestamp or utcnow()
+    store.insert_egress_audit(doc)
+    return {"recorded": True}
+
+
+@router.get("/egress", dependencies=[Depends(require_dashboard)])
+def list_egress(request: Request, machine_id: Optional[str] = Query(default=None), limit: int = Query(100, ge=1, le=500)):
+    store, _, _ = _ctx(request)
+    rows = store.list_egress_audits(machine_id=machine_id, limit=limit)
+    return {"count": len(rows), "egress_logs": rows}
 
 
 # ---- Machine Health, History, Baselines, Anomalies, Forecasts, Research ----
@@ -226,6 +248,14 @@ def machine_research(machine_id: str, request: Request):
         "data_source": m["data_source"],
         **analyze_research_insights(machine_id, hist, settings.baseline_min_samples),
     }
+
+
+@router.get("/machines/{machine_id}/contention", dependencies=[Depends(require_dashboard)])
+def machine_contention(machine_id: str, request: Request):
+    store, _, _ = _ctx(request)
+    if not store.get_machine(machine_id):
+        raise HTTPException(404, "Unknown machine")
+    return analyze_host_guest_contention(store, machine_id)
 
 
 # ---- Alerts ----
@@ -336,6 +366,27 @@ def approve_remediation(incident_id: str, body: RemediationApproveRequest, reque
     return {"incident": updated, "execution": res}
 
 
+@router.post("/incidents/{incident_id}/verify-recovery", dependencies=[Depends(require_dashboard)])
+def verify_incident_recovery(incident_id: str, request: Request, metric_key: str = Query(default="cpu_percent")):
+    st = request.app.state
+    inc = st.store.get_incident(incident_id)
+    if not inc:
+        raise HTTPException(404, "Unknown incident")
+    inc_ts = inc["created_at"]
+    history = st.store.recent_metrics(inc["machine_id"], limit=200)
+    pre = [r for r in history if r["timestamp"] <= inc_ts]
+    post = [r for r in history if r["timestamp"] > inc_ts]
+    # If simulator is used and no post-incident ticks exist yet, advance 3 ticks when SIMULATED
+    m = st.store.get_machine(inc["machine_id"])
+    if not post and m and m.get("data_source") == "SIMULATED":
+        st.simulator.step(st.store, st.detector, st.alert_service, live_hub=st.live_hub, steps=3)
+        history = st.store.recent_metrics(inc["machine_id"], limit=200)
+        post = [r for r in history if r["timestamp"] > inc_ts]
+    attribution = evaluate_recovery_attribution(pre, post, metric_key=metric_key)
+    updated = st.store.update_incident(incident_id, {"recovery_control": attribution, "updated_at": utcnow()})
+    return {"incident": updated, "recovery_control": attribution}
+
+
 # ---- Phase 5: Honest Evaluation on Labelled Synthetic Benchmark ----
 @router.get("/ml/evaluation", dependencies=[Depends(require_dashboard)])
 def ml_evaluation(request: Request, refresh: bool = Query(default=False)):
@@ -417,6 +468,43 @@ def simulator_remediate(body: SimulatorRemediateRequest, request: Request):
         )
     except ValueError as exc:
         raise HTTPException(404, str(exc))
+
+
+@router.get("/simulator/calibration", dependencies=[Depends(require_dashboard)])
+def simulator_calibration(request: Request):
+    st = request.app.state
+    return {
+        "summary": get_calibration_summary(st.store),
+        "records": st.store.list_calibrations(limit=50),
+    }
+
+
+@router.get("/simulator/cut-point", dependencies=[Depends(require_dashboard)])
+def simulator_cut_point(request: Request):
+    st = request.app.state
+    return st.simulator.cut_point()
+
+
+@router.get("/settings", dependencies=[Depends(require_dashboard)])
+def system_settings(request: Request):
+    st = request.app.state
+    s = st.settings
+    return {
+        "app_env": s.app_env,
+        "api_host": s.api_host,
+        "api_port": s.api_port,
+        "storage_backend": s.storage_backend,
+        "operating_mode": s.operating_mode,
+        "real_remediation_enabled": s.real_remediation_enabled,
+        "metrics_retention_days": s.metrics_retention_days,
+        "agent_stale_seconds": s.agent_stale_seconds,
+        "rate_limit_per_minute": s.rate_limit_per_minute,
+        "baseline_min_samples": s.baseline_min_samples,
+        "llm_provider": s.llm_provider,
+        "llm_configured": bool(s.groq_api_key),
+        "action_catalog": ACTION_CATALOG,
+        "calibration": get_calibration_summary(st.store),
+    }
 
 
 @router.get("/audit", dependencies=[Depends(require_dashboard)])

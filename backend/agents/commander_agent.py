@@ -9,6 +9,7 @@ def run_commander_agent(state: dict[str, Any], ctx: dict[str, Any]) -> dict[str,
     anom = state.get("anomaly_report", {})
     corr = state.get("correlation_report", {})
     rc = state.get("root_cause_report", {})
+    fals = state.get("falsification_report", {})
     rem = state.get("remediation_plan", {})
     trace = list(state.get("reasoning_trace", []))
 
@@ -38,12 +39,15 @@ def run_commander_agent(state: dict[str, Any], ctx: dict[str, Any]) -> dict[str,
 
     exec_summary = (
         f"[{mon['data_source']}] {mon['hostname']}: {severity} ({incident_status}). "
-        f"Root cause: {rc.get('primary_cause', 'N/A')}. "
+        f"Root cause: {rc.get('primary_cause', 'N/A')} ({fals.get('verdict', 'UNCHECKED')}). "
         f"Recommended action: {rem.get('recommended_action', 'inspect_only')} ({safety_mode})."
     )
     if corr.get("shared_host_contention"):
         exec_summary += " Shared physical host/VM contention noted."
 
+    cited = list(
+        dict.fromkeys(list(rc.get("cited_evidence_ids", [])) + list(fals.get("cited_evidence_ids", [])))
+    )
     trace.append(
         {
             "agent": "commander",
@@ -54,6 +58,7 @@ def run_commander_agent(state: dict[str, Any], ctx: dict[str, Any]) -> dict[str,
                 f"incident_status={incident_status}",
                 f"agents_executed={len(trace) + 1}",
             ],
+            "cited_evidence_ids": cited,
         }
     )
     return {

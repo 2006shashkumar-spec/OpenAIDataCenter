@@ -31,6 +31,11 @@ class ProcessInfo(BaseModel):
     memory_percent: float = Field(ge=0)
 
 
+class ServiceStatusInfo(BaseModel):
+    name: str = Field(max_length=64)
+    status: Literal["active", "inactive", "unavailable"]
+
+
 class MetricSample(BaseModel):
     timestamp: Optional[datetime] = None  # server time is used if omitted
     cpu_percent: float = Field(ge=0, le=100)
@@ -44,8 +49,20 @@ class MetricSample(BaseModel):
     load_avg_1m: Optional[float] = Field(default=None, ge=0)
     # None means "Sensor unavailable". Never fabricate a temperature.
     temperature_c: Optional[float] = None
+    service_status: list[ServiceStatusInfo] = Field(default_factory=list, max_length=20)
     top_cpu_processes: list[ProcessInfo] = Field(default_factory=list, max_length=10)
     top_mem_processes: list[ProcessInfo] = Field(default_factory=list, max_length=10)
+
+
+class EgressAuditEntry(BaseModel):
+    timestamp: Optional[datetime] = None
+    machine_id: str = Field(max_length=64)
+    endpoint: str = Field(max_length=128)
+    http_status: int = Field(ge=100, le=599)
+    fields_sent: list[str] = Field(default_factory=list, max_length=40)
+    process_count: int = Field(ge=0)
+    redacted_locally: bool = True
+    local_log_path: Optional[str] = Field(default=None, max_length=256)
 
 
 class HealthReport(BaseModel):

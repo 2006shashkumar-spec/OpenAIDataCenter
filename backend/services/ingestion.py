@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
-from ..database.store import utcnow
+from ..database.store import new_id, utcnow
 
 
 def process_metric_sample(
@@ -24,20 +24,36 @@ def process_metric_sample(
     now = now or utcnow()
     mid = machine["machine_id"]
 
+    metric_ev_id = new_id("ev-met")
     doc = dict(sample_data)
+    doc["evidence_id"] = metric_ev_id
     doc["agent_reported_timestamp"] = sample_data.get("timestamp")
     doc["timestamp"] = now  # server time is authoritative
     doc["machine_id"] = mid
     doc["data_source"] = machine["data_source"]
 
     store.insert_metric(doc)
+    store.register_evidence(
+        metric_ev_id,
+        {
+            "kind": "metric_sample",
+            "machine_id": mid,
+            "data_source": machine["data_source"],
+            "timestamp": now,
+            "cpu_percent": doc.get("cpu_percent"),
+            "ram_percent": doc.get("ram_percent"),
+            "disk_percent": doc.get("disk_percent"),
+        },
+    )
     store.touch_machine(mid, now)
 
     history = store.recent_metrics(mid, limit=200)
     anomaly_result = detector.evaluate(mid, doc, history)
     store.upsert_baseline(mid, anomaly_result["baseline"])
 
+    anom_ev_id = new_id("ev-ano")
     anomaly_record = {
+        "evidence_id": anom_ev_id,
         "machine_id": mid,
         "hostname": machine["hostname"],
         "data_source": machine["data_source"],
@@ -52,6 +68,18 @@ def process_metric_sample(
         "reasons": anomaly_result["reasons"],
     }
     store.insert_anomaly(anomaly_record)
+    store.register_evidence(
+        anom_ev_id,
+        {
+            "kind": "anomaly_evaluation",
+            "machine_id": mid,
+            "data_source": machine["data_source"],
+            "timestamp": now,
+            "is_anomaly": anomaly_result["is_anomaly"],
+            "anomaly_score": anomaly_result["anomaly_score"],
+            "max_abs_z": anomaly_result["max_abs_z"],
+        },
+    )
 
     alert_events = alert_service.evaluate_sample(store, machine, doc, anomaly_result, now=now)
 

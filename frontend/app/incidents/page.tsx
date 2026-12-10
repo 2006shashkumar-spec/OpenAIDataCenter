@@ -7,6 +7,7 @@ import {
   getMachines,
   Health,
   IncidentRecord,
+  verifyIncidentRecovery,
 } from "../../services/api";
 
 export default function IncidentsPage() {
@@ -55,6 +56,18 @@ export default function IncidentsPage() {
       const res = await approveRemediation(inc.incident_id);
       const sd = res.execution.safety_decision as { execution_mode: string; reason: string };
       setMessage(`Safety Engine (${sd.execution_mode}): ${sd.reason}`);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleVerifyRecovery = async (inc: IncidentRecord) => {
+    setMessage(null);
+    try {
+      const res = await verifyIncidentRecovery(inc.incident_id);
+      const rc = res.recovery_control as { attribution: string; reason: string };
+      setMessage(`Self-Resolution Control (${rc.attribution}): ${rc.reason}`);
       await load();
     } catch (e) {
       setError(String(e));
@@ -145,8 +158,49 @@ export default function IncidentsPage() {
                   >
                     Approve &amp; Test Safety Engine
                   </button>
+                  <button
+                    onClick={() => handleVerifyRecovery(inc)}
+                    className="ml-2 mt-2 rounded border border-sky-700 bg-sky-950 px-3 py-1 font-semibold text-sky-200 hover:bg-sky-900"
+                  >
+                    Verify Recovery
+                  </button>
                 </div>
               </div>
+
+              {(inc.grounding_verification || inc.falsification_report || inc.recovery_control) && (
+                <div className="mt-3 grid gap-2 md:grid-cols-3 text-xs">
+                  {inc.grounding_verification && (
+                    <div className="rounded border border-slate-800 bg-slate-950 p-2.5">
+                      <p className="font-semibold text-emerald-400">
+                        Evidence Grounding: {inc.grounding_verification.grounded ? "VERIFIED" : "UNGROUNDED"}
+                      </p>
+                      <p className="text-slate-400">
+                        {inc.grounding_verification.verified_claims}/{inc.grounding_verification.total_claims} claims verified ·
+                        hallucinated rate {(inc.grounding_verification.hallucinated_evidence_rate * 100).toFixed(1)}%
+                      </p>
+                    </div>
+                  )}
+                  {inc.falsification_report && (
+                    <div className="rounded border border-slate-800 bg-slate-950 p-2.5">
+                      <p className="font-semibold text-amber-300">
+                        Falsifier: {inc.falsification_report.verdict}
+                      </p>
+                      <p className="text-slate-400">
+                        Entropy {inc.falsification_report.entropy_before_bits} bits ·{" "}
+                        {inc.falsification_report.checks_performed?.length ?? 0} info-gain check(s)
+                      </p>
+                    </div>
+                  )}
+                  {inc.recovery_control && (
+                    <div className="rounded border border-slate-800 bg-slate-950 p-2.5">
+                      <p className="font-semibold text-sky-300">
+                        Recovery Control: {inc.recovery_control.attribution}
+                      </p>
+                      <p className="text-slate-400">{inc.recovery_control.reason}</p>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="mt-4 border-t border-slate-800 pt-4">
                 <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">

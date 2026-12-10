@@ -29,6 +29,9 @@ class MemoryStore:
         self.anomalies: list[dict] = []
         self.alerts: dict[str, dict] = {}
         self.incidents: dict[str, dict] = {}
+        self.evidence: dict[str, dict] = {}
+        self.egress_audits: list[dict] = []
+        self.calibrations: list[dict] = []
         self.audit: list[dict] = []
 
     def ping(self) -> bool:
@@ -141,6 +144,30 @@ class MemoryStore:
         rows = [i for i in self.incidents.values() if machine_id is None or i.get("machine_id") == machine_id]
         return [dict(r) for r in sorted(rows, key=lambda x: x["created_at"], reverse=True)[:limit]]
 
+    # ---- Evidence Registry, Egress Audits & Simulator Calibrations ----
+    def register_evidence(self, evidence_id: str, doc: dict) -> None:
+        self.evidence[evidence_id] = {"evidence_id": evidence_id, **doc}
+
+    def get_evidence(self, evidence_id: str) -> Optional[dict]:
+        ev = self.evidence.get(evidence_id)
+        return dict(ev) if ev else None
+
+    def insert_egress_audit(self, doc: dict) -> None:
+        self.egress_audits.append(dict(doc))
+        if len(self.egress_audits) > 2000:
+            self.egress_audits = self.egress_audits[-1000:]
+
+    def list_egress_audits(self, machine_id: Optional[str] = None, limit: int = 100) -> list[dict]:
+        rows = [e for e in self.egress_audits if machine_id is None or e.get("machine_id") == machine_id]
+        return list(reversed(rows[-limit:]))
+
+    def insert_calibration(self, doc: dict) -> None:
+        self.calibrations.append(dict(doc))
+
+    def list_calibrations(self, action_id: Optional[str] = None, limit: int = 200) -> list[dict]:
+        rows = [c for c in self.calibrations if action_id is None or c.get("action_id") == action_id]
+        return list(reversed(rows[-limit:]))
+
     # ---- Audit Logs ----
     def audit_log(self, actor: str, action: str, detail: dict) -> None:
         self.audit.append({"ts": utcnow(), "actor": actor, "action": action, "detail": detail})
@@ -169,6 +196,9 @@ class MongoStore:
         self.db.alerts.create_index([("machine_id", ASCENDING), ("status", ASCENDING)])
         self.db.incidents.create_index([("incident_id", ASCENDING)], unique=True)
         self.db.incidents.create_index([("created_at", DESCENDING)])
+        self.db.evidence.create_index([("evidence_id", ASCENDING)], unique=True)
+        self.db.egress_audits.create_index([("machine_id", ASCENDING), ("timestamp", DESCENDING)])
+        self.db.calibrations.create_index([("action_id", ASCENDING), ("timestamp", DESCENDING)])
         self.db.audit_logs.create_index([("ts", DESCENDING)])
 
     def ping(self) -> bool:
@@ -278,6 +308,34 @@ class MongoStore:
         if machine_id:
             q["machine_id"] = machine_id
         return list(self.db.incidents.find(q, {"_id": 0}).sort("created_at", -1).limit(limit))
+
+    def register_evidence(self, evidence_id: str, doc: dict) -> None:
+        self.db.evidence.update_one(
+            {"evidence_id": evidence_id},
+            {"$set": {"evidence_id": evidence_id, **doc}},
+            upsert=True,
+        )
+
+    def get_evidence(self, evidence_id: str) -> Optional[dict]:
+        return self.db.evidence.find_one({"evidence_id": evidence_id}, {"_id": 0})
+
+    def insert_egress_audit(self, doc: dict) -> None:
+        self.db.egress_audits.insert_one(dict(doc))
+
+    def list_egress_audits(self, machine_id: Optional[str] = None, limit: int = 100) -> list[dict]:
+        q: dict[str, Any] = {}
+        if machine_id:
+            q["machine_id"] = machine_id
+        return list(self.db.egress_audits.find(q, {"_id": 0}).sort("timestamp", -1).limit(limit))
+
+    def insert_calibration(self, doc: dict) -> None:
+        self.db.calibrations.insert_one(dict(doc))
+
+    def list_calibrations(self, action_id: Optional[str] = None, limit: int = 200) -> list[dict]:
+        q: dict[str, Any] = {}
+        if action_id:
+            q["action_id"] = action_id
+        return list(self.db.calibrations.find(q, {"_id": 0}).sort("timestamp", -1).limit(limit))
 
     def audit_log(self, actor, action, detail):
         self.db.audit_logs.insert_one(

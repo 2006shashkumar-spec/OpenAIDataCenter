@@ -53,8 +53,11 @@ class AlertService:
             }
             return store.update_alert(existing["alert_id"], patch)
 
+        alert_id = new_id("al")
+        ev_id = f"ev-{alert_id}"
         doc = {
-            "alert_id": new_id("al"),
+            "alert_id": alert_id,
+            "evidence_id": ev_id,
             "machine_id": mid,
             "hostname": machine["hostname"],
             "data_source": machine["data_source"],
@@ -74,6 +77,17 @@ class AlertService:
             "resolved_at": None,
         }
         store.create_alert(doc)
+        store.register_evidence(
+            ev_id,
+            {
+                "kind": "alert",
+                "alert_id": alert_id,
+                "machine_id": mid,
+                "severity": severity,
+                "title": title,
+                "timestamp": now,
+            },
+        )
         store.audit_log(
             "alert-engine",
             "alert_opened",

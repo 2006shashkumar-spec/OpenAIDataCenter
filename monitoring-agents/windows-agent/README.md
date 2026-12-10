@@ -16,5 +16,5 @@ $env:ENROLLMENT_KEY = "<your AGENT_ENROLLMENT_KEY from .env>"
 python agent.py --url http://127.0.0.1:8000 --interval 5
 ```
 
-After first registration, your `machine_id` and bearer token are saved to `%USERPROFILE%\.opsgenie_windows_agent.json`.
+After first registration, your `machine_id` and bearer token are saved to `%USERPROFILE%\.opsgenie_windows_agent.json` with ACLs restricted to your Windows user, and every transmitted payload schema is logged to `%USERPROFILE%\.opsgenie_windows_egress.jsonl` (Egress Audit).
 If you are also running an Ubuntu VM in VirtualBox on this Windows machine, note the printed `machine_id` and pass it as `--host-machine-id` to the Ubuntu agent!

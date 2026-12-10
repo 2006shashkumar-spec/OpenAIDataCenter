@@ -105,6 +105,28 @@ export type IncidentRecord = {
       requires_human_approval: boolean;
     };
   };
+  grounding_verification?: {
+    grounded: boolean;
+    total_claims: number;
+    verified_claims: number;
+    hallucinated_evidence_rate: number;
+    unresolvable_ids: string[];
+  };
+  falsification_report?: {
+    verdict: string;
+    falsified: boolean;
+    entropy_before_bits: number;
+    checks_performed: { check_id: string; info_gain_bits: number; finding: string; evidence_id: string }[];
+    counter_evidence: string[];
+  };
+  recovery_control?: {
+    attribution: string;
+    reason: string;
+    pre_mean: number | null;
+    observed_post_mean: number | null;
+    predicted_no_action_mean: number | null;
+    delta_vs_no_action: number | null;
+  };
   reasoning_trace: TraceEntry[];
   created_at: string;
 };
@@ -177,6 +199,25 @@ export type EvaluationReport = {
     roc_auc: number | null;
     confusion_matrix: { tp: number; fp: number; tn: number; fn: number };
     mean_detection_lead_steps: number;
+  };
+  threshold_only_baseline?: {
+    precision: number;
+    recall: number;
+    f1: number;
+    false_positive_rate: number;
+  };
+  root_cause_and_grounding?: {
+    ground_truth_cases: number;
+    root_cause_top1_accuracy: number;
+    root_cause_top3_accuracy: number;
+    hallucinated_evidence_rate: number;
+    adversarial_unresolvable_caught: boolean;
+    simulator_prediction_error_mae: number | null;
+  };
+  abstention?: {
+    total_cases: number;
+    correct: number;
+    abstention_correctness: number;
   };
   forecasting: {
     cpu_mae: number | null;
@@ -301,6 +342,29 @@ export const remediateSimulator = (machine_id: string, action_id: string, human_
 export const getAuditLogs = () =>
   apiFetch<{ logs: { ts: string; actor: string; action: string; detail: Record<string, unknown> }[] }>(
     "/api/v1/audit?limit=30"
+  );
+export const getEgressLogs = () =>
+  apiFetch<{
+    count: number;
+    egress_logs: {
+      timestamp: string;
+      machine_id: string;
+      hostname?: string;
+      endpoint: string;
+      http_status: number;
+      fields_sent: string[];
+      process_count: number;
+      redacted_locally: boolean;
+      local_log_path?: string;
+    }[];
+  }>("/api/v1/egress?limit=50");
+export const getSettingsSummary = () => apiFetch<Record<string, unknown>>("/api/v1/settings");
+export const getSimulatorCutPoint = () => apiFetch<Record<string, unknown>>("/api/v1/simulator/cut-point");
+export const getSimulatorCalibration = () => apiFetch<Record<string, unknown>>("/api/v1/simulator/calibration");
+export const verifyIncidentRecovery = (incidentId: string) =>
+  apiFetch<{ incident: IncidentRecord; recovery_control: Record<string, unknown> }>(
+    `/api/v1/incidents/${incidentId}/verify-recovery`,
+    { method: "POST" }
   );
 
 export function connectLiveStream(

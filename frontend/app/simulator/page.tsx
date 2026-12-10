@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import {
   getAuditLogs,
+  getSimulatorCalibration,
+  getSimulatorCutPoint,
   getSimulatorStatus,
   injectSimulatorFault,
   remediateSimulator,
@@ -14,6 +16,8 @@ import {
 
 export default function SimulatorPage() {
   const [sim, setSim] = useState<SimulatorStatus | null>(null);
+  const [cutPoint, setCutPoint] = useState<Record<string, unknown> | null>(null);
+  const [calibration, setCalibration] = useState<Record<string, unknown> | null>(null);
   const [audit, setAudit] = useState<{ ts: string; actor: string; action: string; detail: Record<string, unknown> }[]>([]);
   const [targetNode, setTargetNode] = useState("sim-db-01");
   const [faultType, setFaultType] = useState("cascading_db_slowdown");
@@ -23,9 +27,16 @@ export default function SimulatorPage() {
 
   const load = async () => {
     try {
-      const [s, a] = await Promise.all([getSimulatorStatus(), getAuditLogs()]);
+      const [s, a, cp, cal] = await Promise.all([
+        getSimulatorStatus(),
+        getAuditLogs(),
+        getSimulatorCutPoint(),
+        getSimulatorCalibration(),
+      ]);
       setSim(s);
       setAudit(a.logs);
+      setCutPoint(cp);
+      setCalibration(cal);
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -212,6 +223,40 @@ export default function SimulatorPage() {
           </section>
         </>
       )}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {cutPoint && (
+          <section className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs">
+            <h2 className="text-sm font-semibold">Failure-Chain Cut Point</h2>
+            <p className="mt-1 text-slate-300">{String(cutPoint.why)}</p>
+            {Boolean(cutPoint.recommended_node) && (
+              <p className="mt-2 font-mono text-sky-300">
+                Node: {String(cutPoint.recommended_node)} · Action: {String(cutPoint.recommended_action)} · Risk:{" "}
+                {String(cutPoint.risk)}
+              </p>
+            )}
+          </section>
+        )}
+        {calibration && (
+          <section className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs">
+            <h2 className="text-sm font-semibold">Simulator Calibration Ledger</h2>
+            {(() => {
+              const sum = (calibration.summary as Record<string, unknown>) ?? {};
+              return (
+                <div className="mt-1 space-y-1 text-slate-300">
+                  <p>
+                    Records: <strong>{String(sum.total_records ?? 0)}</strong> · Overall MAE:{" "}
+                    <strong>{sum.overall_mae !== null && sum.overall_mae !== undefined ? `${sum.overall_mae}%` : "N/A"}</strong> ·
+                    Trust: <strong className="text-sky-400">{String(sum.rehearsal_trust ?? 0.5)}</strong> · Risk Budget:{" "}
+                    <strong className="text-amber-300">{String(sum.tightened_risk_budget ?? "LOW")}</strong>
+                  </p>
+                  <p className="text-slate-400">{String(sum.note ?? "")}</p>
+                </div>
+              );
+            })()}
+          </section>
+        )}
+      </div>
 
       <section className="rounded-xl border border-slate-800 bg-slate-900 p-4">
         <h2 className="mb-2 text-sm font-semibold">Recent Safety &amp; System Audit Log</h2>

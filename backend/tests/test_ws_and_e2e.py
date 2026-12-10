@@ -41,10 +41,13 @@ def test_websocket_auth_and_e2e_flow(client):
     assert alerts["count"] >= 1
 
     inc = client.post("/api/v1/incidents/analyze", json={"machine_id": "sim-db-01"}, headers=HDR).json()
-    assert len(inc["reasoning_trace"]) == 6
+    assert len(inc["reasoning_trace"]) == 7
+    assert inc["grounding_verification"]["grounded"] is True
 
     ev = client.get("/api/v1/ml/evaluation", headers=HDR).json()
     assert ev["anomaly_detection"]["f1"] > 0.5
+    assert "root_cause_and_grounding" in ev
+    assert "abstention" in ev
 
     fc = client.get("/api/v1/machines/sim-db-01/forecast", headers=HDR).json()
     assert fc["ready"] is True

@@ -1,8 +1,9 @@
 """OpsGenie-Lite Ubuntu / Linux Monitoring Agent (psutil).
 
 Registers once with X-Enrollment-Key, saves bearer token with 0600 permissions,
-collects aggregate system metrics + load_avg_1m + locally redacted top processes,
-and posts them every few seconds to the OpsGenie-Lite FastAPI backend.
+collects aggregate system metrics + load_avg_1m + systemd service status +
+locally redacted top processes, writes a local Egress Audit log, and posts
+metrics every few seconds to the OpsGenie-Lite FastAPI backend.
 
 Supports --host-machine-id so VirtualBox Ubuntu guests explicitly report that
 they share physical resources with the Windows host.
@@ -15,11 +16,12 @@ import os
 import platform
 import signal
 import socket
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 import httpx
 import psutil
@@ -27,6 +29,8 @@ import psutil
 from redactor import redact_payload, redact_text
 
 DEFAULT_TOKEN_FILE = Path.home() / ".opsgenie_ubuntu_agent.json"
+DEFAULT_EGRESS_LOG = Path.home() / ".opsgenie_ubuntu_egress.jsonl"
+DEFAULT_SERVICES = ("ssh", "cron", "docker", "mongod", "nginx")
 
 
 def _detect_os_name() -> str:
@@ -63,6 +67,32 @@ def _read_load_avg_1m() -> Optional[float]:
         return None
 
 
+def collect_service_status(services: Sequence[str] = DEFAULT_SERVICES) -> list[dict[str, str]]:
+    """Query systemd service active state without executing arbitrary commands."""
+    results: list[dict[str, str]] = []
+    for svc in list(services)[:20]:
+        clean_name = redact_text(svc, max_len=64)
+        try:
+            proc = subprocess.run(
+                ["systemctl", "is-active", clean_name],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            state = proc.stdout.strip()
+            if state in ("active", "activating", "reloading"):
+                status = "active"
+            elif state in ("inactive", "failed", "deactivating"):
+                status = "inactive"
+            else:
+                status = "unavailable"
+        except Exception:
+            status = "unavailable"
+        results.append({"name": clean_name, "status": status})
+    return results
+
+
 def _collect_top_processes(limit: int = 5) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Collect minimal process metadata (never cmdline, username, or environ)."""
     procs: list[dict[str, Any]] = []
@@ -89,8 +119,9 @@ def _collect_top_processes(limit: int = 5) -> tuple[list[dict[str, Any]], list[d
 class MetricCollector:
     """Stateful psutil collector that computes accurate network byte/sec rates."""
 
-    def __init__(self, disk_path: str = "/") -> None:
+    def __init__(self, disk_path: str = "/", services: Sequence[str] = DEFAULT_SERVICES) -> None:
         self.disk_path = disk_path
+        self.services = list(services)
         self._prev_net = psutil.net_io_counters()
         self._prev_ts = time.monotonic()
         for p in psutil.process_iter(attrs=["pid"]):
@@ -127,6 +158,7 @@ class MetricCollector:
             "uptime_seconds": uptime,
             "load_avg_1m": _read_load_avg_1m(),
             "temperature_c": _read_temperature_c(),
+            "service_status": collect_service_status(self.services),
             "top_cpu_processes": top_cpu,
             "top_mem_processes": top_mem,
         }
@@ -153,6 +185,35 @@ def save_credentials(token_file: Path, machine_id: str, agent_token: str) -> Non
     )
     try:
         os.chmod(token_file, 0o600)
+    except OSError:
+        pass
+
+
+def build_egress_record(
+    machine_id: str,
+    endpoint: str,
+    payload: dict[str, Any],
+    http_status: int,
+    egress_log_path: Path,
+) -> dict[str, Any]:
+    return {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "machine_id": machine_id,
+        "endpoint": endpoint,
+        "http_status": http_status,
+        "fields_sent": sorted(payload.keys()),
+        "process_count": len(payload.get("top_cpu_processes", [])) + len(payload.get("top_mem_processes", [])),
+        "redacted_locally": True,
+        "local_log_path": str(egress_log_path),
+    }
+
+
+def write_egress_log(egress_log_path: Path, record: dict[str, Any]) -> None:
+    egress_log_path.parent.mkdir(parents=True, exist_ok=True)
+    with egress_log_path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+    try:
+        os.chmod(egress_log_path, 0o600)
     except OSError:
         pass
 
@@ -185,6 +246,8 @@ def register_machine(
 def run_agent(args: argparse.Namespace) -> int:
     base_url = args.url.rstrip("/")
     token_file = Path(args.token_file)
+    egress_log_path = Path(args.egress_log)
+    services = [s.strip() for s in args.services.split(",") if s.strip()]
     running = True
 
     def _stop(_signum: int, _frame: Any) -> None:
@@ -194,7 +257,7 @@ def run_agent(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
 
-    collector = MetricCollector(disk_path=args.disk_path)
+    collector = MetricCollector(disk_path=args.disk_path, services=services)
     backoff = 1.0
 
     with httpx.Client(timeout=10.0) as client:
@@ -236,6 +299,20 @@ def run_agent(args: argparse.Namespace) -> int:
                     )
                 resp.raise_for_status()
                 backoff = 1.0
+
+                egress_rec = build_egress_record(
+                    machine_id, "/api/v1/metrics", payload, resp.status_code, egress_log_path
+                )
+                write_egress_log(egress_log_path, egress_rec)
+                try:
+                    client.post(
+                        f"{base_url}/api/v1/egress",
+                        json=egress_rec,
+                        headers={"Authorization": f"Bearer {agent_token}"},
+                    )
+                except Exception:
+                    pass
+
                 print(
                     f"[ubuntu-agent] {machine_id} -> cpu={payload['cpu_percent']}% "
                     f"ram={payload['ram_percent']}% disk={payload['disk_percent']}% "
@@ -265,6 +342,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--disk-path", default=os.environ.get("AGENT_DISK_PATH", "/"))
     p.add_argument("--host-machine-id", default=os.environ.get("HOST_MACHINE_ID"))
     p.add_argument("--token-file", default=os.environ.get("AGENT_TOKEN_FILE", str(DEFAULT_TOKEN_FILE)))
+    p.add_argument("--egress-log", default=os.environ.get("AGENT_EGRESS_LOG", str(DEFAULT_EGRESS_LOG)))
+    p.add_argument("--services", default=os.environ.get("AGENT_SERVICES", ",".join(DEFAULT_SERVICES)))
     p.add_argument("--once", action="store_true", help="Send one metric sample and exit")
     return p.parse_args()
 

@@ -22,4 +22,4 @@ python3 agent.py \
   --interval 5
 ```
 
-Credentials are saved to `~/.opsgenie_ubuntu_agent.json` with `0600` permissions.
+Credentials are saved to `~/.opsgenie_ubuntu_agent.json` with `0600` permissions, `service_status` is collected via `systemctl is-active` (pass `--services ssh,docker,cron` to customize), and transmitted field names are recorded locally in `~/.opsgenie_ubuntu_egress.jsonl` (`0600`).

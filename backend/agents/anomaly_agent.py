@@ -3,16 +3,21 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..database.store import new_id, utcnow
+
 
 def run_anomaly_agent(state: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     mon = state.get("monitoring_report", {})
     trace = list(state.get("reasoning_trace", []))
+    store = ctx["store"]
     if not mon.get("found"):
         return {"anomaly_report": {"skipped": True}, "reasoning_trace": trace}
 
     latest = mon.get("latest_metric")
     history = mon.get("history", [])
     if not latest:
+        ev_id = new_id("ev-ano")
+        store.register_evidence(ev_id, {"kind": "anomaly_no_data", "machine_id": mon["machine_id"], "timestamp": utcnow()})
         report = {
             "is_anomaly": False,
             "detector_mode": "no_data",
@@ -21,6 +26,7 @@ def run_anomaly_agent(state: dict[str, Any], ctx: dict[str, Any]) -> dict[str, A
             "max_abs_z": 0.0,
             "feature_contributions": {},
             "reasons": ["No metric samples available yet"],
+            "cited_evidence_ids": [ev_id],
         }
         trace.append(
             {
@@ -28,13 +34,28 @@ def run_anomaly_agent(state: dict[str, Any], ctx: dict[str, Any]) -> dict[str, A
                 "status": "completed",
                 "summary": "No metrics available; cannot evaluate statistical baseline.",
                 "evidence": report["reasons"],
+                "cited_evidence_ids": [ev_id],
             }
         )
         return {"anomaly_report": report, "reasoning_trace": trace}
 
     detector = ctx["detector"]
     result = detector.evaluate(mon["machine_id"], latest, history)
-    # Strip bulky full baseline dict from incident summary while keeping key metrics
+    ev_id = new_id("ev-ano")
+    store.register_evidence(
+        ev_id,
+        {
+            "kind": "anomaly_agent_eval",
+            "machine_id": mon["machine_id"],
+            "is_anomaly": result["is_anomaly"],
+            "anomaly_score": result["anomaly_score"],
+            "timestamp": utcnow(),
+        },
+    )
+    cited = [ev_id]
+    if latest.get("evidence_id"):
+        cited.append(latest["evidence_id"])
+
     summary_report = {
         "is_anomaly": result["is_anomaly"],
         "detector_mode": result["detector_mode"],
@@ -46,6 +67,7 @@ def run_anomaly_agent(state: dict[str, Any], ctx: dict[str, Any]) -> dict[str, A
         "max_abs_z": result["max_abs_z"],
         "feature_contributions": result["feature_contributions"],
         "reasons": result["reasons"],
+        "cited_evidence_ids": cited,
     }
     top_contribs = list(result["feature_contributions"].items())[:3]
     evidence = [
@@ -65,6 +87,7 @@ def run_anomaly_agent(state: dict[str, Any], ctx: dict[str, Any]) -> dict[str, A
                 f"(risk={result['anomaly_score']:.2f}, max|z|={result['max_abs_z']:.2f})."
             ),
             "evidence": evidence,
+            "cited_evidence_ids": cited,
         }
     )
     return {"anomaly_report": summary_report, "reasoning_trace": trace}

@@ -16,6 +16,8 @@ import numpy as np
 from ..database.store import utcnow
 from ..security.auth import hash_token, new_agent_token
 from ..services.ingestion import process_metric_sample
+from .calibration import ACTION_PREDICTED_DELTA, record_action_calibration
+from .cut_point import compute_failure_chain_cut_point
 
 SIM_TOPOLOGY: list[dict[str, Any]] = [
     {"machine_id": "sim-web-01", "hostname": "sim-web-01", "role": "frontend", "rack": "rack-a", "depends_on": ["sim-api-01"], "base_cpu": 24.0, "base_ram": 40.0, "base_disk": 42.0},
@@ -240,15 +242,27 @@ class DataCenterSimulator:
             return {"executed": False, "safety_decision": decision.to_dict()}
 
         if machine.get("data_source") == "SIMULATED":
+            pre_latest = store.latest_metric(machine_id)
+            metric_key, _ = ACTION_PREDICTED_DELTA.get(action_id, ("cpu_percent", -20.0))
+            pre_val = float(pre_latest.get(metric_key, 50.0)) if pre_latest else 50.0
             cleared = self.clear_fault(machine_id)
+            # Advance 1 simulated tick to measure immediate post-action outcome for Calibration Ledger
+            post_sample = None
+            for spec in SIM_TOPOLOGY:
+                if spec["machine_id"] == machine_id:
+                    post_sample = self._synthesize_sample(spec, utcnow())
+                    break
+            post_val = float(post_sample.get(metric_key, pre_val)) if post_sample else pre_val
+            cal = record_action_calibration(store, action_id, machine_id, pre_val, post_val, metric_key)
             store.audit_log(
                 "datacenter-simulator",
                 "simulated_remediation_executed",
-                {"machine_id": machine_id, "action_id": action_id, "fault_cleared": cleared},
+                {"machine_id": machine_id, "action_id": action_id, "fault_cleared": cleared, "calibration_error": cal["absolute_error"]},
             )
             return {
                 "executed": True,
                 "fault_cleared": cleared,
+                "calibration_record": cal,
                 "safety_decision": decision.to_dict(),
                 "message": f"Executed '{action_id}' on SIMULATED node {machine_id}.",
             }
@@ -291,6 +305,9 @@ class DataCenterSimulator:
         if self._task and not self._task.done():
             self._task.cancel()
         self._task = None
+
+    def cut_point(self) -> dict[str, Any]:
+        return compute_failure_chain_cut_point(SIM_TOPOLOGY, self.active_faults)
 
     def status(self) -> dict[str, Any]:
         return {

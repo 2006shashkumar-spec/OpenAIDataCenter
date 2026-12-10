@@ -1,19 +1,22 @@
 """OpsGenie-Lite Windows Monitoring Agent (psutil).
 
-Registers once with X-Enrollment-Key, persists machine_id + bearer token locally,
-collects aggregate system metrics and redacted top processes every few seconds,
-and posts them to the OpsGenie-Lite FastAPI backend.
+Registers once with X-Enrollment-Key, persists machine_id + bearer token locally
+with restricted ACL permissions, collects aggregate system metrics and redacted
+top processes every few seconds, records a local Egress Audit log, and posts
+to the OpsGenie-Lite FastAPI backend.
 
 Missing temperature sensors are reported as None ("Sensor unavailable"), never fabricated.
 """
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import platform
 import signal
 import socket
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -26,6 +29,7 @@ import psutil
 from redactor import redact_payload, redact_text
 
 DEFAULT_TOKEN_FILE = Path.home() / ".opsgenie_windows_agent.json"
+DEFAULT_EGRESS_LOG = Path.home() / ".opsgenie_windows_egress.jsonl"
 
 
 def _read_temperature_c() -> Optional[float]:
@@ -76,7 +80,6 @@ class MetricCollector:
         self.disk_path = disk_path
         self._prev_net = psutil.net_io_counters()
         self._prev_ts = time.monotonic()
-        # Prime per-process cpu_percent counters so the first sample is meaningful
         for p in psutil.process_iter(attrs=["pid"]):
             try:
                 p.cpu_percent(interval=None)
@@ -129,12 +132,53 @@ def load_credentials(token_file: Path) -> Optional[dict[str, str]]:
     return None
 
 
+def _restrict_windows_acl(path: Path) -> None:
+    """Best-effort restriction of file ACLs to the current Windows user only."""
+    try:
+        user = getpass.getuser()
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:(R,W)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
 def save_credentials(token_file: Path, machine_id: str, agent_token: str) -> None:
     token_file.parent.mkdir(parents=True, exist_ok=True)
     token_file.write_text(
         json.dumps({"machine_id": machine_id, "agent_token": agent_token}, indent=2),
         encoding="utf-8",
     )
+    _restrict_windows_acl(token_file)
+
+
+def build_egress_record(
+    machine_id: str,
+    endpoint: str,
+    payload: dict[str, Any],
+    http_status: int,
+    egress_log_path: Path,
+) -> dict[str, Any]:
+    """Summarize exact fields transmitted (without storing secrets or raw PII)."""
+    return {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "machine_id": machine_id,
+        "endpoint": endpoint,
+        "http_status": http_status,
+        "fields_sent": sorted(payload.keys()),
+        "process_count": len(payload.get("top_cpu_processes", [])) + len(payload.get("top_mem_processes", [])),
+        "redacted_locally": True,
+        "local_log_path": str(egress_log_path),
+    }
+
+
+def write_egress_log(egress_log_path: Path, record: dict[str, Any]) -> None:
+    egress_log_path.parent.mkdir(parents=True, exist_ok=True)
+    with egress_log_path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
 
 
 def register_machine(
@@ -166,6 +210,7 @@ def register_machine(
 def run_agent(args: argparse.Namespace) -> int:
     base_url = args.url.rstrip("/")
     token_file = Path(args.token_file)
+    egress_log_path = Path(args.egress_log)
     running = True
 
     def _stop(_signum: int, _frame: Any) -> None:
@@ -194,7 +239,6 @@ def run_agent(args: argparse.Namespace) -> int:
             agent_token = creds["agent_token"]
             print(f"[windows-agent] Using existing registration {machine_id}")
 
-        # Brief wait after priming psutil so first sample delta is non-zero
         time.sleep(0.5)
 
         while running:
@@ -218,6 +262,20 @@ def run_agent(args: argparse.Namespace) -> int:
                     )
                 resp.raise_for_status()
                 backoff = 1.0
+
+                egress_rec = build_egress_record(
+                    machine_id, "/api/v1/metrics", payload, resp.status_code, egress_log_path
+                )
+                write_egress_log(egress_log_path, egress_rec)
+                try:
+                    client.post(
+                        f"{base_url}/api/v1/egress",
+                        json=egress_rec,
+                        headers={"Authorization": f"Bearer {agent_token}"},
+                    )
+                except Exception:
+                    pass
+
                 print(
                     f"[windows-agent] {machine_id} -> cpu={payload['cpu_percent']}% "
                     f"ram={payload['ram_percent']}% disk={payload['disk_percent']}%"
@@ -246,6 +304,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--disk-path", default=os.environ.get("AGENT_DISK_PATH", "C:\\"))
     p.add_argument("--host-machine-id", default=os.environ.get("HOST_MACHINE_ID"))
     p.add_argument("--token-file", default=os.environ.get("AGENT_TOKEN_FILE", str(DEFAULT_TOKEN_FILE)))
+    p.add_argument("--egress-log", default=os.environ.get("AGENT_EGRESS_LOG", str(DEFAULT_EGRESS_LOG)))
     p.add_argument("--once", action="store_true", help="Send one metric sample and exit")
     return p.parse_args()
 

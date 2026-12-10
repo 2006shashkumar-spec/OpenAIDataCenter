@@ -1,6 +1,6 @@
 {
   "data_source": "SIMULATED",
-  "evaluation_protocol": "Chronological train/test split (first 30 clean samples fit baseline+IsolationForest; remaining samples scored strictly out-of-sample)",
+  "evaluation_protocol": "Chronological train/test split + Data-Center Simulator fault-injection ground truth",
   "seed": 42,
   "total_evaluated_samples": 300,
   "anomaly_detection": {
@@ -17,6 +17,78 @@
       "fn": 0
     },
     "mean_detection_lead_steps": 11.75
+  },
+  "threshold_only_baseline": {
+    "precision": 1.0,
+    "recall": 0.6389,
+    "f1": 0.7797,
+    "false_positive_rate": 0.0
+  },
+  "root_cause_and_grounding": {
+    "ground_truth_cases": 5,
+    "root_cause_top1_accuracy": 0.8,
+    "root_cause_top3_accuracy": 1.0,
+    "hallucinated_evidence_rate": 0.0,
+    "adversarial_unresolvable_caught": true,
+    "simulator_prediction_error_mae": 15.8,
+    "rehearsal_trust": 0.737,
+    "per_fault": [
+      {
+        "node_id": "sim-worker-01",
+        "injected_fault": "cpu_saturation",
+        "expected_category": "cpu_saturation",
+        "predicted_top1": "cpu_saturation",
+        "top1_match": true,
+        "top3_match": true,
+        "hallucinated_evidence_rate": 0.0,
+        "falsifier_verdict": "SURVIVED_FALSIFICATION"
+      },
+      {
+        "node_id": "sim-cache-01",
+        "injected_fault": "memory_leak",
+        "expected_category": "memory_pressure",
+        "predicted_top1": "memory_pressure",
+        "top1_match": true,
+        "top3_match": true,
+        "hallucinated_evidence_rate": 0.0,
+        "falsifier_verdict": "SURVIVED_FALSIFICATION"
+      },
+      {
+        "node_id": "sim-api-01",
+        "injected_fault": "disk_pressure",
+        "expected_category": "disk_pressure",
+        "predicted_top1": "disk_pressure",
+        "top1_match": true,
+        "top3_match": true,
+        "hallucinated_evidence_rate": 0.0,
+        "falsifier_verdict": "SURVIVED_FALSIFICATION"
+      },
+      {
+        "node_id": "sim-web-01",
+        "injected_fault": "network_congestion",
+        "expected_category": "network_congestion",
+        "predicted_top1": "cpu_saturation",
+        "top1_match": false,
+        "top3_match": true,
+        "hallucinated_evidence_rate": 0.0,
+        "falsifier_verdict": "FALSIFIED"
+      },
+      {
+        "node_id": "sim-db-01",
+        "injected_fault": "cascading_db_slowdown",
+        "expected_category": "cpu_saturation",
+        "predicted_top1": "cpu_saturation",
+        "top1_match": true,
+        "top3_match": true,
+        "hallucinated_evidence_rate": 0.0,
+        "falsifier_verdict": "SURVIVED_FALSIFICATION"
+      }
+    ]
+  },
+  "abstention": {
+    "total_cases": 6,
+    "correct": 6,
+    "abstention_correctness": 1.0
   },
   "forecasting": {
     "cpu_mae": 8.31,
@@ -99,8 +171,9 @@
     }
   ],
   "limitations": [
-    "Metrics are measured on labelled synthetic episodes (data_source=SIMULATED), not unlabelled production workloads.",
-    "Real-world workloads can exhibit concept drift and seasonal shifts that require baseline recalibration (see Phase 6 drift detector).",
+    "All evaluation figures above are measured on labelled synthetic / simulator episodes (data_source=SIMULATED), not unlabelled production workloads.",
+    "Threshold-only baseline achieves lower FPR on gradual leaks only because it fails to detect early anomalies (much lower recall/F1); ML detects leaks earlier at a small FPR trade-off.",
+    "Real-world workloads exhibit concept drift and seasonal shifts that require baseline recalibration (see Phase 6 drift detector).",
     "Temperature sensors are unavailable in VMs and excluded from synthetic fault labels."
   ]
 }

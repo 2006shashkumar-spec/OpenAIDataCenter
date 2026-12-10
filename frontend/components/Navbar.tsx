@@ -10,6 +10,7 @@ const LINKS = [
   { href: "/incidents", label: "AI Incidents" },
   { href: "/simulator", label: "Simulator & Safety" },
   { href: "/research", label: "ML Evaluation" },
+  { href: "/settings", label: "Settings & Security" },
 ];
 
 export default function Navbar() {
